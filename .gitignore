@@ -1,6 +1,8 @@
 node_modules/
 dist/
 .venv/
+.env
+.env.example
 __pycache__/
 *.pyc
 .DS_Store

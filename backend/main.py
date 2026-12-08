@@ -13,9 +13,37 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 UPLOADS = DATA / "uploads"
 HISTORICAL = DATA / "historical"
+CACHE = DATA / "cache"
 UPLOADS.mkdir(parents=True, exist_ok=True)
 HISTORICAL.mkdir(parents=True, exist_ok=True)
+CACHE.mkdir(parents=True, exist_ok=True)
 ENGINE = None
+FULL_HISTORICAL = None
+CACHE_FILE = CACHE / "predicciones_test_EXP06.npz"
+
+def select_cached_prediction(full, row):
+    result = {"variables": {k: [v[row]] for k, v in full["variables"].items()},
+              "stages": {k: [v[row]] for k, v in full["stages"].items()},
+              "shape": [1, 70, 35, 4], "statistics": {}}
+    for k, v in result["variables"].items():
+        a = np.asarray(v[0], dtype=float)
+        result["statistics"][k] = {"min": float(a.min()), "max": float(a.max()),
+                                   "mean": float(a.mean()), "std": float(a.std())}
+    return result
+
+def load_prediction_cache(times):
+    if not CACHE_FILE.is_file(): return None
+    try:
+        z = np.load(CACHE_FILE, allow_pickle=False)
+        if not np.array_equal(z["times"].astype(str), times.astype(str)): return None
+        return {"variables": {k: z["final"][..., i] for i, k in enumerate(("RH", "T", "U", "V"))},
+                "stages": {k: z[k] for k in ("gfs_interpolated", "team", "prime", "ridge_general", "ridge_00", "final")}}
+    except Exception:
+        return None
+
+def save_prediction_cache(full, times):
+    np.savez_compressed(CACHE_FILE, times=times.astype(str),
+                        **{k: np.asarray(v, dtype=np.float32) for k, v in full["stages"].items()})
 
 app = FastAPI(title="PUCPandas MVP API", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"],
@@ -73,7 +101,17 @@ async def predict_historical(date: str = Query("2024-07-02"), hour: str = Query(
         if len(rows)==0: raise InferenceError(f"No existe la hora {date} {hour}:00 UTC en test.npz")
         global ENGINE
         if ENGINE is None: ENGINE=PucpandasEngine(ROOT)
-        result=ENGINE.predict(z["X"][rows],times[rows]); result.update({"accepted":True,"inference_started":False,"message":"Inferencia histórica completada."}); return result
+        global FULL_HISTORICAL
+        FULL_HISTORICAL = load_prediction_cache(times)
+        cached = FULL_HISTORICAL is not None
+        if FULL_HISTORICAL is None:
+            FULL_HISTORICAL = ENGINE.predict(z["X"], times)
+            save_prediction_cache(FULL_HISTORICAL, times)
+        result = select_cached_prediction(FULL_HISTORICAL, rows[0])
+        result.update({"accepted":True,"inference_started":False,
+                       "message":"Predicción cargada desde caché." if cached else "Inferencia completada y guardada en caché.",
+                       "context_rows":len(times), "cached":cached})
+        return result
     except Exception as exc: raise HTTPException(422, f"No se pudo ejecutar la inferencia histórica: {exc}") from exc
 
 @app.post("/api/predict/upload")

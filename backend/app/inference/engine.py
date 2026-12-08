@@ -28,14 +28,17 @@ class PucpandasEngine:
         self.mix = json.loads((root / "models/prime/mezcla_pesos.json").read_text(encoding="utf-8"))
         self._team = None
         self._prime = None
+        self._team_runtime = None
+        self._prime_states = None
 
     def _team_predict(self, x, times):
         """Run the Equipo notebook predictor with its serialized 15 networks."""
         import json as _json
-        nb = _json.loads((self.root / "notebooks/notebook_equipo.ipynb").read_text(encoding="utf-8"))
-        src = {i: "".join(c.get("source", [])) for i, c in enumerate(nb["cells"])}
-        s = self.static
-        ns = {"np": np, "pd": __import__("pandas"), "torch": torch,
+        if self._team_runtime is None:
+            nb = _json.loads((self.root / "notebooks/notebook_equipo.ipynb").read_text(encoding="utf-8"))
+            src = {i: "".join(c.get("source", [])) for i, c in enumerate(nb["cells"])}
+            s = self.static
+            ns = {"np": np, "pd": __import__("pandas"), "torch": torch,
               "nn": torch.nn, "F": torch.nn.functional, "copy": copy,
               "time": __import__("time"), "X": x, "X_test": x,
               "Y": np.zeros((len(x),70,35,4), np.float32), "t": times,
@@ -45,11 +48,11 @@ class PucpandasEngine:
               "hora":lambda fechas: np.array([int(str(f)[-2:]) for f in fechas]),
               "equipo": str(self.device), "MODO":"cargar",
               "RELIEVE":None, "PENDIENTE":None}
-        # Notebook cells 11, 13, 15 and 17 contain preprocessing, model classes
-        # and the exact recipe definitions, without running training.
-        for i in (11, 13, 15, 17, 19): exec(src[i], ns)
-        weights = torch.load(self.root / "models/equipo/pesos_mejor_modelo.pt", map_location="cpu", weights_only=True)
-        ns["modelo"] = weights
+            for i in (11, 13, 15, 17, 19): exec(src[i], ns)
+            ns["modelo"] = torch.load(self.root / "models/equipo/pesos_mejor_modelo.pt", map_location="cpu", weights_only=True)
+            self._team_runtime = ns
+        ns = self._team_runtime; weights = ns["modelo"]
+        ns["X"], ns["X_test"], ns["t"], ns["t_test"] = x, x, times, times
         return np.mean([ns["predecir"](name, weights[name], x, times) for name in weights], axis=0)
 
     def _prime_predict(self, x, times, rg, r0):
@@ -81,10 +84,14 @@ class PucpandasEngine:
             EX=torch.tensor(np.concatenate(extras,-1).transpose(0,3,1,2),device=self.device) if extras else None
             FI=ns["frames_index"](cfg); model=ns["Net"](FI.shape[1],cfg["lags"].index(0),0 if EX is None else EX.shape[1],(mu,sd),cfg["w"],cfg["wc"],cfg["nb"],cfg["drop"],XS.shape[-1]).to(self.device)
             preds=[]
+            if self._prime_states is None: self._prime_states = {}
             for seed in range(3):
-                state=torch.load(self.root/f"models/prime/models/EXP06_{name}_s{seed}.pt",map_location="cpu",weights_only=True)
+                state_key=f"{name}_{seed}"
+                if state_key not in self._prime_states:
+                    self._prime_states[state_key]=torch.load(self.root/f"models/prime/models/EXP06_{name}_s{seed}.pt",map_location="cpu",weights_only=True)
+                state=self._prime_states[state_key]
                 model.load_state_dict(state); model.eval(); out=[]
-                with torch.no_grad():
+                with torch.inference_mode():
                     for a in range(0,n,32):
                         ix=slice(a,a+32); fi=torch.tensor(FI[ix],dtype=torch.long,device=self.device); frames=torch.tensor((XS[FI[ix]]-mu)/sd,dtype=torch.float32,device=self.device); hh=torch.tensor(h[ix],dtype=torch.long,device=self.device); ex=None if EX is None else EX[ix]
                         out.append((torch.tensor(B[ix],device=self.device)+model(frames,hh,ex)*torch.tensor(SD,device=self.device)).cpu().numpy())
