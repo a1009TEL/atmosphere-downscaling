@@ -19,7 +19,7 @@ HISTORICAL.mkdir(parents=True, exist_ok=True)
 CACHE.mkdir(parents=True, exist_ok=True)
 ENGINE = None
 FULL_HISTORICAL = None
-CACHE_FILE = CACHE / "predicciones_test_EXP06.npz"
+CACHE_FILE = CACHE / "predicciones_test_EXP06_v2.npz"
 
 def select_cached_prediction(full, row):
     result = {"variables": {k: [v[row]] for k, v in full["variables"].items()},

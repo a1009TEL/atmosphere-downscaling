@@ -94,14 +94,16 @@ class PucpandasEngine:
                 with torch.inference_mode():
                     for a in range(0,n,32):
                         ix=slice(a,a+32); fi=torch.tensor(FI[ix],dtype=torch.long,device=self.device); frames=torch.tensor((XS[FI[ix]]-mu)/sd,dtype=torch.float32,device=self.device); hh=torch.tensor(h[ix],dtype=torch.long,device=self.device); ex=None if EX is None else EX[ix]
-                        out.append((torch.tensor(B[ix],device=self.device)+model(frames,hh,ex)*torch.tensor(SD,device=self.device)).cpu().numpy())
+                        corr=model(frames,hh,ex).cpu().numpy()
+                        out.append((torch.tensor(B[ix],device=self.device).cpu().numpy()+corr*SD))
                 preds.append(np.concatenate(out))
             outputs[name]=np.mean(preds,0)
         mix=self.mix["pesos"]; prime=np.zeros_like(rg); names=list(configs)
         for i,hh in enumerate(h):
             for v,var in enumerate(("RH","T","U","V")):
                 w=mix.get(f"{int(hh):02d}_{var}",{})
-                vals={f"EXP01_{k}":outputs[k][i,...,v] for k in names}
+                aliases={"N1":"EXP01_N1","N3":"EXP01_N3","L":"EXP02_L","V":"EXP02_V","b16":"EXP03_b16","ema":"EXP03_ema","lr1":"EXP03_lr1"}
+                vals={aliases[k]:outputs[k][i,...,v] for k in names}
                 vals.update({"RG":rg[i,...,v],"R0":r0[i,...,v]})
                 if not w: w={k:1/len(names) for k in vals if k.startswith("EXP")}
                 prime[i,...,v]=sum(float(weight)*vals[k] for k,weight in w.items() if k in vals)
