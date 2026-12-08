@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+models/**/*.pt
+models/**/*.npz
+data/**/*.npz
+data/**/*.npy
+data/**/*.nc
+data/**/*.grib
