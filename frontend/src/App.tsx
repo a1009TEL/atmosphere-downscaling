@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, ArrowDown, ArrowRight, CloudUpload, Database, Download, FileCheck2, FileWarning, Layers3, Map, RefreshCw, Server, Workflow } from 'lucide-react';
 
-const API = VITE_API_URL;
+const API = import.meta.env.VITE_API_URL;
 type Artifact = { path: string; label: string; exists: boolean };
 type Stage = { id: string; title: string; subtitle: string; size: string; tone: string };
 const stages: Stage[] = [
