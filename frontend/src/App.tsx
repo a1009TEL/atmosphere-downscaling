@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, ArrowDown, ArrowRight, CloudUpload, Database, Download, FileCheck2, FileWarning, Layers3, Map, RefreshCw, Server, Workflow } from 'lucide-react';
 
-const API = 'http://localhost:8000';
+const API = VITE_API_URL;
 type Artifact = { path: string; label: string; exists: boolean };
 type Stage = { id: string; title: string; subtitle: string; size: string; tone: string };
 const stages: Stage[] = [
@@ -60,6 +60,18 @@ function App() {
     } catch (e) { setMessage(e instanceof Error ? e.message : 'No se pudo ejecutar la inferencia histórica.') }
     finally { setBusy(false) }
   }
+  function downloadCsv() {
+    const grid = result?.stages?.final?.[0];
+    if (!grid) return;
+    const stamp = `${date.replace(/-/g, '')}${hour.padStart(2, '0')}`;
+    const lines = ['id,RH,T,U,V'];
+    grid.forEach((row: number[][], r: number) => row.forEach((cell: number[], c: number) => {
+      lines.push(`${stamp}_${String(r).padStart(2, '0')}_${String(c).padStart(2, '0')},${cell.map(v => Number(v).toFixed(3)).join(',')}`);
+    }));
+    const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob); const a = document.createElement('a');
+    a.href = url; a.download = `pucpandas_${stamp}.csv`; a.click(); URL.revokeObjectURL(url);
+  }
   const selected = stages.find(s => s.id === stage)!;
   const stageKey: Record<string, string> = { gfs: 'gfs_interpolated', interp: 'gfs_interpolated', bias: 'ridge_general', team: 'team', prime: 'prime', final: 'final', delta: 'final' };
   const field: number[][] = result?.stages?.[stageKey[stage]]?.[0]?.map((row: any[]) => row.map((cell: any[]) => cell[vars.findIndex(v => v.id === variable)])) || [];
@@ -114,7 +126,7 @@ function App() {
       </section>
       <section className="panel">
         <div className="sectionHead"><div><span className="eyebrow">03 / SPATIAL OUTPUT</span><h2>Weather maps</h2><p className="muted">Los mapas aparecerán cuando exista una inferencia verificada.</p></div><span className="gridTag">70 × 35 GRID</span></div>
-        <div className="varTabs">{vars.map(v => <button onClick={() => setVariable(v.id)} className={variable === v.id ? 'active' : ''}>{v.id}<small>{v.name}</small></button>)}</div>
+        <div className="varTabs">{vars.map(v => <button onClick={() => setVariable(v.id)} className={variable === v.id ? 'active' : ''}>{v.id}<small>{v.name}</small></button>)}<button className="downloadButton" disabled={!result} onClick={downloadCsv}><Download size={14} /> Download CSV</button></div>
         <div className="outputLayout"><div className="mapColumn">{result ? <div className="weatherMap"><div className="mapHeader"><b>{variable} · {selected.title}</b><span>{lo.toFixed(2)} — {hi.toFixed(2)} {vars.find(v => v.id === variable)?.unit}</span></div><svg viewBox="0 0 350 700" role="img" aria-label={`Mapa ${variable}`} className="heatmap">{field.map((row, y) => row.map((cell, x) => <rect key={`${y}-${x}`} x={x * 10} y={y * 10} width="10.2" height="10.2" fill={colour(cell)} />))}</svg></div> : <div className="emptyMap"><div className="mapIcon"><Map size={28} /></div><b>Waiting for model output</b><p>No hay matrices reales para {variable}. Ejecuta una inferencia para renderizar el campo espacial.</p><span>Variable: {variable} · {vars.find(v => v.id === variable)?.unit} · {selected.title}</span></div>}</div><div className="metricTable"><div className="tableTitle">Descriptive statistics <small>{result ? 'Calculadas sobre los 2 450 píxeles de cada campo.' : 'Se calcularán sobre los 2 450 píxeles de cada campo.'}</small></div><table><thead><tr><th>Variable</th><th>Unit</th><th>Mean</th><th>Min</th><th>Max</th><th>Std. dev.</th></tr></thead><tbody>{vars.map(v => { const s = result?.statistics?.[v.id]; return <tr key={v.id}><td><b>{v.id}</b> · {v.name}</td><td>{v.unit}</td><td>{s ? s.mean.toFixed(3) : '—'}</td><td>{s ? s.min.toFixed(3) : '—'}</td><td>{s ? s.max.toFixed(3) : '—'}</td><td>{s ? s.std.toFixed(3) : '—'}</td></tr> })}</tbody></table></div></div>
       </section>
       <footer>PUCPandas MVP · Scientific inference only · No synthetic forecast values</footer>
