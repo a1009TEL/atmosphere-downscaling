@@ -12,3 +12,5 @@ data/**/*.npz
 data/**/*.npy
 data/**/*.nc
 data/**/*.grib
+!data/historical/*
+!data/static/*
