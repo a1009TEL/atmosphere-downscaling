@@ -3,6 +3,7 @@
 Aplicación web para generar y explorar pronósticos atmosféricos de la Cordillera Blanca. El modelo transforma entradas GFS de 27 km en campos de 3 km sobre la rejilla WRF, con cuatro variables: humedad relativa (RH), temperatura (T) y viento U/V.
 
 ![Pantalla principal de PUCPandas](docs/images/home.png)
+![thumnail](img/render-test-thumnail.png)
 
 La inferencia de producción usa exclusivamente:
 
