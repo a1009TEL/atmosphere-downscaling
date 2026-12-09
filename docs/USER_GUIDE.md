@@ -4,6 +4,8 @@
 
 Al abrir la aplicación se muestra **Prediction studio**.
 
+![Pantalla de inicio](images/home.png)
+
 En esta pantalla puedes:
 
 - Confirmar que el motor esté disponible mediante el indicador **Engine online**.
@@ -21,7 +23,11 @@ En el panel **Forecast input**:
 3. Selecciona la hora en UTC.
 4. Pulsa **Run daily forecast**.
 
+![Ejecución de una predicción](images/inference-running.png)
+
 Durante el proceso aparecerá el estado de inferencia. Cuando termine, se mostrará el mensaje de finalización y los resultados quedarán disponibles en el Dashboard y en Weather maps.
+
+![Predicción completada](images/inference-complete.png)
 
 La primera ejecución puede tardar más porque carga el notebook y los pesos del modelo:
 
@@ -36,9 +42,13 @@ Desde el mismo panel de entrada tienes tres opciones:
 - **Download all days**: genera y descarga las predicciones de todos los días disponibles.
 - **Every 3 hours**: genera el archivo de submission seleccionando los registros cada tres horas.
 
+![Opciones de descarga](images/inference-complete.png)
+
 ## 4. Dashboard
 
 En el menú lateral, selecciona **Dashboard**.
+
+![Dashboard de pronósticos](images/dashboard.png)
 
 Esta vista muestra:
 
@@ -56,6 +66,8 @@ Las estadísticas se actualizan después de ejecutar una nueva predicción.
 
 Selecciona **Model pipeline** para revisar el recorrido de la inferencia.
 
+![Pipeline del modelo](images/pipeline.png)
+
 Las etapas mostradas son:
 
 1. **GFS input**: entrada meteorológica original.
@@ -69,6 +81,8 @@ Puedes seleccionar una etapa para abrir su representación en Weather maps.
 ## 6. Weather maps
 
 Selecciona **Weather maps** para visualizar el resultado espacial.
+
+![Mapas meteorológicos](images/weather-maps.png)
 
 En esta sección puedes:
 

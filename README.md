@@ -2,6 +2,8 @@
 
 Aplicación web para generar y explorar pronósticos atmosféricos de la Cordillera Blanca. El modelo transforma entradas GFS de 27 km en campos de 3 km sobre la rejilla WRF, con cuatro variables: humedad relativa (RH), temperatura (T) y viento U/V.
 
+![Pantalla principal de PUCPandas](docs/images/home.png)
+
 La inferencia de producción usa exclusivamente:
 
 - notebooks/PUCPandas_modelo.ipynb: definición del modelo.
@@ -95,6 +97,8 @@ Comprobación del backend: http://localhost:8000/api/health.
 3. Ejecuta el pronóstico diario o genera el CSV completo/submuestreado.
 4. Consulta el pipeline, los mapas y las estadísticas descriptivas.
 5. Descarga el resultado desde la sección de mapas o mediante los botones de exportación.
+
+![Dashboard de pronósticos](docs/images/dashboard.png)
 
 ### Tiempo de la primera inferencia
 
