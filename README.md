@@ -1,119 +1,125 @@
-# PUCPandas MVP
+# PUCPandas · Atmospheric Downscaling
 
-Aplicación web React + FastAPI para explorar el flujo de downscaling meteorológico de PUCPandas:
-GFS (17×13) → malla WRF (70×35), con cuatro variables RH, T, U y V.
+Aplicación web para generar y explorar pronósticos atmosféricos de la Cordillera Blanca. El modelo transforma entradas GFS de 27 km en campos de 3 km sobre la rejilla WRF, con cuatro variables: humedad relativa (RH), temperatura (T) y viento U/V.
 
-## Estado honesto de esta entrega
+La inferencia de producción usa exclusivamente:
 
-El proyecto incluye una interfaz funcional, API, verificación de artefactos, estructura de carpetas,
-documentación y los dos notebooks originales entregados. **No incluye los pesos `.pt`, productos `.npz`,
-`static.npz`, datos GFS/WRF ni CSV de predicciones**, porque esos binarios no fueron adjuntados.
-Por ello la aplicación no inventa predicciones ni muestra mapas ficticios: bloquea la inferencia y
-enumera los archivos que faltan.
+- notebooks/PUCPandas_modelo.ipynb: definición del modelo.
+- models/modelo_final.pt: pesos asociados.
+- data/static/static.npz: relieve y coordenadas de las rejillas.
+- data/historical/test.npz: entradas históricas disponibles para pronosticar.
 
-Los notebooks son la fuente de verdad para reproducir el modelo. La inferencia de Prime depende de
-estadísticos, coeficientes Ridge, sesgos y configuraciones guardados en el producto `producto_EXP06.npz`,
-además de los 21 pesos. El predictor de equipo también requiere los pesos y los datos/estadísticos
-preparados en su entrenamiento. No basta con copiar solamente los `.pt`.
+## Estructura
 
-## Estructura de artefactos externos
-
-Coloca los archivos que ya existen en estas rutas:
-
-```text
-models/
-├── equipo/
-│   ├── pesos_mejor_modelo.pt
-│   └── ridge00_equipo.npz
-└── prime/
-    ├── models/
-    │   ├── EXP06_N1_s0.pt
-    │   ├── EXP06_N1_s1.pt
-    │   ├── ... (21 archivos .pt)
-    │   └── EXP06_ema_s2.pt
-    ├── producto_EXP06.npz
-    ├── resultados_EXP06.json
-    └── mezcla_pesos.json
-
-data/
-└── static/
-    └── static.npz
-
-data/historical/
-    └── (datos históricos de entrada GFS y, si corresponde, CSVs de predicciones)
-```
-
-Los nombres de los 7 grupos de configuración y las semillas deben coincidir con los del
-`resultados_EXP06.json` y los archivos generados por el notebook. No renombres pesos arbitrariamente.
+~~~text
+.
+├── backend/       API FastAPI e inferencia
+├── frontend/      Interfaz React + Vite
+├── notebooks/     Notebook del modelo
+├── models/        Pesos del modelo final
+└── data/
+    ├── historical/  Entradas GFS
+    ├── static/      Relieve y coordenadas
+    ├── cache/       Resultados generados
+    └── uploads/     Archivos cargados temporalmente
+~~~
 
 ## Requisitos
 
-- Python 3.10+
-- Node.js 20+
-- npm
+- Python 3.10 o superior.
+- Node.js 20 o superior.
+- npm.
+- GPU NVIDIA compatible y PyTorch CUDA, si se desea acelerar la inferencia.
 
-## Ejecutar en desarrollo
+## Instalación local
 
-Terminal 1:
+Después de clonar el repositorio:
 
-```bash
+### 1. Backend
+
+Windows PowerShell:
+
+~~~powershell
 cd backend
 python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# macOS/Linux:
+source .venv\Scripts\activate
+python -m pip install -r requirements.txt
+~~~
+
+macOS/Linux:
+
+~~~bash
+cd backend
+python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
-```
+~~~
 
-Terminal 2:
+### 2. Frontend
 
-```bash
+En otra terminal:
+
+~~~bash
 cd frontend
 npm install
+~~~
+
+Si el archivo no existe, crea frontend/.env con:
+
+~~~env
+VITE_API_URL=http://localhost:8000
+~~~
+
+## Ejecución
+
+Terminal 1, desde backend/ con el entorno virtual activado:
+
+~~~bash
+uvicorn main:app --reload --port 8000
+~~~
+
+Terminal 2, desde frontend/:
+
+~~~bash
 npm run dev
-```
+~~~
 
-Abrir http://localhost:5173. API: http://localhost:8000/api/health
+Abre http://localhost:5173.
 
-## Modos de operación
+Comprobación del backend: http://localhost:8000/api/health.
 
-- **Histórico:** permite seleccionar un caso de los datos históricos que se coloquen en `data/historical`.
-  En esta entrega, el backend verifica los datos y los artefactos; no ejecuta inferencia hasta integrar
-  la función de predicción de producción del notebook y contar con todos sus insumos.
-- **Archivo GFS:** permite seleccionar un archivo y validar su carga. La inferencia se habilita
-  únicamente cuando se conecte el adaptador de entrada al formato exacto esperado por los notebooks.
+## Uso
 
-## Flujo metodológico representado
+1. Inicia backend y frontend.
+2. En la aplicación, selecciona una fecha y hora histórica.
+3. Ejecuta el pronóstico diario o genera el CSV completo/submuestreado.
+4. Consulta el pipeline, los mapas y las estadísticas descriptivas.
+5. Descarga el resultado desde la sección de mapas o mediante los botones de exportación.
 
-1. GFS original (17×13).
-2. Interpolación bilineal (70×35).
-3. Borrador corregido por sesgo.
-4. Modelo del equipo (5 recetas × 3 semillas).
-5. PucpPandaPrime (7 configuraciones × 3 semillas + Ridge).
-6. Mezcla final: `0.6 × equipo + 0.4 × Prime`.
-7. Corrección δ, únicamente para el test julio–agosto, si se reproduce esa variante.
+### Tiempo de la primera inferencia
 
-**Nota sobre resultados:** la documentación distingue el resultado reproducible con los pesos disponibles
-(0.50661) de una ejecución anterior (0.50680). La corrección δ del test no forma parte del producto
-general de pesos descrito en LEEME; debe tratarse como una etapa separada y específica del periodo de test.
+La primera ejecución del botón de inferencia es la más lenta porque carga el notebook, los pesos y prepara la caché:
 
-## API
+- Con GPU NVIDIA y CUDA: aproximadamente 1–2 minutos.
+- Sin GPU: aproximadamente 5–10 minutos, según la capacidad del equipo.
 
-- `GET /api/health`: estado del servicio.
-- `GET /api/artifacts`: presencia/ausencia de artefactos requeridos.
-- `GET /api/historical`: lista archivos disponibles en `data/historical`.
-- `POST /api/predict/upload`: recibe un archivo, valida que existan los artefactos y devuelve
-  un error explicativo si aún no se ha conectado el adaptador de inferencia.
+Las ejecuciones posteriores pueden reutilizar los resultados almacenados en data/cache/ y normalmente responden mucho más rápido o en ocasiones al instante. Estos tiempos son aproximados y pueden variar según la memoria disponible, el procesador y la carga del sistema.
 
-## Próximo paso para activar inferencia real
+## API principal
 
-1. Copiar los artefactos externos en las carpetas indicadas.
-2. Proporcionar un ejemplo de entrada GFS y su especificación de formato (o el dataset original).
-3. Portar las funciones de inferencia de los notebooks a `backend/app/inference/`, conservando exactamente
-   normalizaciones, construcción de features, Ridge, mezclas por hora/variable, tratamiento 00 UTC
-   y ensamble final.
-4. Verificar la salida contra `predicciones/final_0.50661.csv` o un caso conocido del notebook.
+- GET /api/health: estado del servicio y del modelo.
+- GET /api/artifacts: archivos requeridos disponibles.
+- GET /api/historical: datos históricos detectados.
+- POST /api/predict/historical: pronóstico para una fecha y hora.
+- POST /api/predict/historical/all: CSV con todas las horas.
+- POST /api/predict/historical/submission: CSV con el muestreo de submission.
+- POST /api/predict/upload: validación de un archivo cargado.
 
-No se ha incluido una implementación aproximada que pueda confundirse con la predicción oficial.
+## Verificación del frontend
+
+~~~bash
+cd frontend
+npm run build
+~~~
+
+No subas al repositorio datos meteorológicos, pesos privados ni archivos generados de caché si el proyecto se distribuye públicamente.

@@ -2,7 +2,6 @@ from pathlib import Path
 import io
 import shutil
 import uuid
-from datetime import datetime
 
 import numpy as np
 from fastapi import FastAPI, UploadFile, File, HTTPException, Query
@@ -10,7 +9,6 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.inference.engine import PucpandasEngine, InferenceError
-from app.inference.terrain_calibration import fit_time_blocked, refit_full
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -24,25 +22,6 @@ ENGINE = None
 FULL_HISTORICAL = None
 CACHE_FILE = CACHE / "predicciones_test_EXP06_modelo_final_v1.npz"
 TERRAIN_CALIBRATION_FILE = DATA / "calibration" / "terrain_v1.npz"
-
-def ensure_delta(engine, train_path, test_times):
-    """Create the recent, cached calibration δ from labelled June data."""
-    delta_file = DATA / "calibration" / "delta_theoretical_v1.npz"
-    delta_file.parent.mkdir(parents=True, exist_ok=True)
-    if delta_file.is_file(): return
-    tr = np.load(train_path, allow_pickle=False)
-    tt = tr["times"].astype(str); recent = (tt >= "2024061600") & (tt <= "2024063021")
-    if not recent.any(): return
-    rg, r0 = engine._ridge(tr["X"], tt)
-    prime = engine._prime_predict(tr["X"], tt, rg, r0)
-    hours = np.array([int(t[-2:]) for t in tt])
-    bias = np.stack([np.mean(tr["Y"][recent & (hours == h)] - prime[recent & (hours == h)], axis=0) for h in range(24)])
-    test_hours = np.array([int(t[-2:]) for t in test_times])
-    # Decay anchors documented for the July-August test period.
-    days = np.array([(datetime.strptime(t[:8], "%Y%m%d") - datetime(2024, 7, 1)).days for t in test_times], dtype=float)
-    alpha = np.interp(days, [1, 15, 34], [0.29, 0.15, 0.01], left=0.29, right=0.0).astype(np.float32)
-    correction = bias[test_hours] * alpha[:, None, None, None]
-    np.savez_compressed(delta_file, times=test_times.astype(str), delta=correction.astype(np.float32))
 
 def select_cached_prediction(full, row):
     result = {"variables": {k: [np.asarray(v[row]).tolist()] for k, v in full["variables"].items()},
@@ -60,30 +39,13 @@ def load_prediction_cache(times):
         z = np.load(CACHE_FILE, allow_pickle=False)
         if not np.array_equal(z["times"].astype(str), times.astype(str)): return None
         return {"variables": {k: z["final"][..., i] for i, k in enumerate(("RH", "T", "U", "V"))},
-                "stages": {k: z[k] for k in ("gfs_interpolated", "team", "prime", "ridge_general", "ridge_00", "final")}}
+                "stages": {k: z[k] for k in z.files if k not in {"times", "final"}} | {"final": z["final"]}}
     except Exception:
         return None
 
 def save_prediction_cache(full, times):
     np.savez_compressed(CACHE_FILE, times=times.astype(str),
                         **{k: np.asarray(v, dtype=np.float32) for k, v in full["stages"].items()})
-
-def ensure_terrain_calibration(engine, train_path):
-    """Fit a low-capacity elevation/hour correction with a temporal holdout gate."""
-    if TERRAIN_CALIBRATION_FILE.is_file():
-        z = np.load(TERRAIN_CALIBRATION_FILE, allow_pickle=False)
-        engine.terrain_calibration = {k: z[k] for k in z.files}
-        return
-    tr = np.load(train_path, allow_pickle=False)
-    empty_x = np.empty((0, 17, 13, 4), dtype=np.float32)
-    empty_t = np.empty((0,), dtype=str)
-    base = engine.predict_historical(tr["X"], tr["times"], empty_x, empty_t, theoretical=False)
-    pred = np.asarray(base["stages"]["final"], dtype=np.float32)
-    calibration = fit_time_blocked(pred, tr["Y"], tr["times"], engine.static["dem"])
-    calibration = refit_full(pred, tr["Y"], tr["times"], engine.static["dem"], calibration)
-    TERRAIN_CALIBRATION_FILE.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(TERRAIN_CALIBRATION_FILE, **calibration)
-    engine.terrain_calibration = calibration
 
 def ensure_full_historical():
     global ENGINE, FULL_HISTORICAL
@@ -102,19 +64,13 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"],
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 REQUIRED = [
-    ("models/modelo_final.pt", "Modelo final del notebook PUCPandas_modelo"),
-    ("models/equipo/pesos_mejor_modelo.pt", "Pesos del modelo del equipo"),
-    ("models/equipo/ridge00_equipo.npz", "Ridge de las 00 UTC del equipo"),
-    ("models/prime/producto_EXP06.npz", "Producto Prime"),
-    ("models/prime/resultados_EXP06.json", "Configuraciones Prime"),
-    ("models/prime/mezcla_pesos.json", "Pesos de mezcla Prime"),
+    ("notebooks/PUCPandas_modelo.ipynb", "Notebook único PUCPandas_modelo"),
+    ("models/modelo_final.pt", "Modelo final asociado"),
     ("data/static/static.npz", "Relieve y coordenadas estáticas"),
 ]
-PRIME_MODELS = [f"models/prime/models/EXP06_{c}_s{s}.pt" for c in ["N1","N3","V","L","b16","lr1","ema"] for s in range(3)]
 
 def artifact_status():
     rows = [{"path": p, "label": label, "exists": (ROOT / p).is_file()} for p, label in REQUIRED]
-    rows += [{"path": p, "label": Path(p).name, "exists": (ROOT / p).is_file()} for p in PRIME_MODELS]
     return rows
 
 @app.get("/api/health")
