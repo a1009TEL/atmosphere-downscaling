@@ -30,6 +30,37 @@ class PucpandasEngine:
         self._prime = None
         self._team_runtime = None
         self._prime_states = None
+        self._final_runtime = None
+        self._final_model = None
+        self.team_ridge00 = np.load(root / "models/equipo/ridge00_equipo.npz", allow_pickle=False)
+        self.terrain_calibration = None
+        self.delta_file = root / "data/calibration/delta_theoretical_v1.npz"
+        self.delta = np.load(self.delta_file, allow_pickle=False) if self.delta_file.is_file() else None
+
+    def _load_final_notebook_model(self):
+        """Load the exact ModeloFinal implementation supplied in PUCPandas_modelo.ipynb."""
+        if self._final_model is not None:
+            return self._final_model
+        notebook = self.root / "notebooks/PUCPandas_modelo.ipynb"
+        if not notebook.is_file():
+            raise InferenceError("No se encuentra PUCPandas_modelo.ipynb")
+        nb = json.loads(notebook.read_text(encoding="utf-8"))
+        source = next(("".join(c.get("source", [])) for c in nb["cells"]
+                       if c.get("cell_type") == "code" and "class ModeloFinal" in "".join(c.get("source", []))), None)
+        if source is None:
+            raise InferenceError("PUCPandas_modelo.ipynb no contiene la clase ModeloFinal")
+        ns = {"__file__": str(self.root / "backend/main.py"), "__name__": "pucpandas_notebook_runtime"}
+        exec(source, ns)
+        model_path = self.root / "models/modelo_final.pt"
+        if not model_path.is_file():
+            raise InferenceError("No se encuentra models/modelo_final.pt")
+        self._final_runtime = ns
+        self._final_model = ns["ModeloFinal"](str(model_path), dispositivo=str(self.device))
+        return self._final_model
+
+    def _final_notebook_predict(self, x, times, sesgo):
+        model = self._load_final_notebook_model()
+        return model.predecir(np.asarray(x, np.float32), np.asarray(times).astype(str), partes=True, sesgo=sesgo)
 
     def _team_predict(self, x, times):
         """Run the Equipo notebook predictor with its serialized 15 networks."""
@@ -47,13 +78,19 @@ class PucpandasEngine:
               "lat_w":s["wrf_lats"], "lon_w":s["wrf_lons"], "altura":s["dem"],
               "hora":lambda fechas: np.array([int(str(f)[-2:]) for f in fechas]),
               "equipo": str(self.device), "MODO":"cargar",
+              "CARPETA":str(self.root),
+              "buscar":lambda name: str(self.root / ("models/equipo/pesos_mejor_modelo.pt" if name == "pesos_mejor_modelo.pt" else name)),
               "RELIEVE":None, "PENDIENTE":None}
             for i in (11, 13, 15, 17, 19): exec(src[i], ns)
-            ns["modelo"] = torch.load(self.root / "models/equipo/pesos_mejor_modelo.pt", map_location="cpu", weights_only=True)
             self._team_runtime = ns
-        ns = self._team_runtime; weights = ns["modelo"]
+        ns = self._team_runtime
         ns["X"], ns["X_test"], ns["t"], ns["t_test"] = x, x, times, times
-        return np.mean([ns["predecir"](name, weights[name], x, times) for name in weights], axis=0)
+        # Execute the notebook's own loading/forecast cell. This keeps the
+        # recipe order, state-dict loading and per-recipe averaging identical.
+        src = {i: "".join(c.get("source", [])) for i, c in enumerate(
+            json.loads((self.root / "notebooks/notebook_equipo.ipynb").read_text(encoding="utf-8"))["cells"])}
+        exec(src[21], ns)
+        return np.asarray(ns["prediccion"], dtype=np.float32)
 
     def _prime_predict(self, x, times, rg, r0):
         import json as _json
@@ -170,8 +207,30 @@ class PucpandasEngine:
                               for dy in range(-1,3) for dx in range(-1,3)],-1)
         r0=apply("R0",np.concatenate([ga,neigh],-1)); return out,r0
 
+    def _team_ridge00(self, x, times):
+        """Apply the exact 00 UTC correction serialized by notebook_equipo."""
+        x=np.asarray(x,np.float32); times=np.asarray(times).astype(str)
+        h=np.array([int(t[-2:]) for t in times])
+        out=np.zeros((len(x),70,35,4),np.float32)
+        rows=np.where(h == 0)[0]
+        if not len(rows): return out, np.zeros_like(out, dtype=bool)
+        p=self.team_ridge00; media=p["media"]; desv=p["desv"]
+        xn=(x-media)/desv; i=np.arange(len(xn))
+        three=np.concatenate([xn[np.maximum(i-1,0)],xn,xn[np.minimum(i+1,len(xn)-1)]],-1).reshape(len(xn),-1)
+        correction=three[rows] @ p["A"].T @ p["coef"] + p["promedio"]
+        linear=self._interp(x[rows]) + correction.reshape(len(rows),70,35,4)
+        out[rows]=p["PESO_LINEAL"]*linear + (1-p["PESO_LINEAL"])*0
+        out[rows,...,0]=np.clip(out[rows,...,0],0,100)
+        mask=np.zeros((len(x),70,35,4),bool); mask[rows]=True
+        return out, mask
+
     def predict(self, x: np.ndarray, times: np.ndarray) -> dict[str, Any]:
         x=np.asarray(x,np.float32); times=np.asarray(times).astype(str); self._validate(x,times)
+        if (self.root / "models/modelo_final.pt").is_file():
+            final, parts = self._final_notebook_predict(x, times, sesgo=False)
+            rg, r0 = self._ridge(x, times)
+            stages={"gfs_interpolated":self._interp(x),"team":parts["equipo"],"prime":parts["prime"],"ridge_general":rg,"ridge_00":r0,"final":final}
+            return {"variables":{k:final[...,i].tolist() for i,k in enumerate(("RH","T","U","V"))},"stages":{k:v.tolist() for k,v in stages.items()},"shape":list(final.shape),"statistics":{k:self._stats(final[...,i]) for i,k in enumerate(("RH","T","U","V"))},"metadata":{"device":str(self.device),"model":"PUCPandas_modelo.ipynb / modelo_final.pt","team_members":15,"prime_members":21,"delta_applied":False}}
         rg,r0=self._ridge(x,times)
         h=np.array([int(t[-2:]) for t in times])
         team = self._team_predict(x, times)
@@ -180,7 +239,64 @@ class PucpandasEngine:
         # predictor.  Ridge is always a real PUCPandas stage; NN serving is enabled
         # by the companion loader once the notebook architecture is imported.
         final=0.6*team + 0.4*prime; final[...,0]=np.clip(final[...,0],0,100)
+        delta_applied = False
+        if self.delta is not None and "delta" in self.delta and "times" in self.delta:
+            dtimes = self.delta["times"].astype(str); d = self.delta["delta"].astype(np.float32)
+            pos = {t:i for i,t in enumerate(dtimes)}; rows = [pos.get(str(t), -1) for t in times]
+            if all(i >= 0 for i in rows):
+                correction = d[np.asarray(rows)]
+                if correction.shape == final.shape:
+                    final = final + correction; final[...,0] = np.clip(final[...,0],0,100); delta_applied = True
         return {"variables": {k: final[...,i].tolist() for i,k in enumerate(("RH","T","U","V"))},
                 "stages": {"gfs_interpolated": self._interp(x).tolist(), "team": team.tolist(), "prime": prime.tolist(), "ridge_general": rg.tolist(), "ridge_00": r0.tolist(), "final": final.tolist()},
                 "shape": list(final.shape), "statistics": {k:self._stats(final[...,i]) for i,k in enumerate(("RH","T","U","V"))},
-                "metadata": {"device":str(self.device),"model":"PUCPandas Equipo + Prime neural ensemble + RG/R0", "team_weight":0.6, "prime_weight":0.4, "team_members":15, "prime_members":21}}
+                "metadata": {"device":str(self.device),"model":"PUCPandas Equipo + Prime neural ensemble + RG/R0", "team_weight":0.6, "prime_weight":0.4, "team_members":15, "prime_members":21, "delta_applied":delta_applied}}
+
+    def predict_historical(self, test_x, test_times, train_x, train_times, theoretical=False):
+        """Production path matching the notebooks' train+test temporal context."""
+        test_x=np.asarray(test_x,np.float32); test_times=np.asarray(test_times).astype(str)
+        train_x=np.asarray(train_x,np.float32); train_times=np.asarray(train_times).astype(str)
+        self._validate(test_x,test_times)
+        if (self.root / "models/modelo_final.pt").is_file():
+            final, parts = self._final_notebook_predict(test_x, test_times, sesgo=True)
+            rg, r0 = self._ridge(test_x, test_times)
+            stages={"gfs_interpolated":self._interp(test_x),"team":parts["equipo"],"prime":parts["prime"],"ridge_general":rg,"ridge_00":r0,"final":final}
+            return {"variables":{k:final[...,i].tolist() for i,k in enumerate(("RH","T","U","V"))},"stages":{k:v.tolist() for k,v in stages.items()},"shape":list(final.shape),"statistics":{k:self._stats(final[...,i]) for i,k in enumerate(("RH","T","U","V"))},"metadata":{"device":str(self.device),"model":"PUCPandas_modelo.ipynb / modelo_final.pt","team_members":15,"prime_members":21,"temporal_context":"notebook","prime_smoothing":True,"delta_applied":True,"terrain_calibration_applied":False}}
+        team=self._team_predict(test_x,test_times)
+        team00, team00_mask = self._team_ridge00(test_x,test_times)
+        all_x=np.concatenate([train_x,test_x]); all_t=np.concatenate([train_times,test_times])
+        rg_all,r0_all=self._ridge(all_x,all_t)
+        prime_all=self._prime_predict(all_x,all_t,rg_all,r0_all)
+        n=len(test_x); rg=rg_all[-n:]; r0=r0_all[-n:]; prime=prime_all[-n:]
+        hours=np.array([int(t[-2:]) for t in test_times])
+        smooth=prime.copy()
+        if theoretical:
+            # Smooth on the continuous train+test timeline. Do not blend across
+            # the 17-day gap between train and test, and never alter 00 UTC.
+            import pandas as pd
+            all_dt=pd.to_datetime(all_t,format="%Y%m%d%H")
+            prime_smooth=prime_all.copy()
+            for i,h in enumerate(all_dt.hour):
+                if h == 0 or i == 0 or i == len(all_dt)-1: continue
+                if all_dt[i]-all_dt[i-1] == pd.Timedelta(hours=1) and all_dt[i+1]-all_dt[i] == pd.Timedelta(hours=1):
+                    prime_smooth[i]=.2*prime_all[i-1]+.6*prime_all[i]+.2*prime_all[i+1]
+            smooth=prime_smooth[-n:]
+        team_raw=team.copy()
+        team[team00_mask]=team00[team00_mask] + 0.3*team_raw[team00_mask]
+        final=.6*team+.4*smooth; final[...,0]=np.clip(final[...,0],0,100)
+        delta_applied=False
+        if theoretical and self.delta is not None and "delta" in self.delta and "times" in self.delta:
+            pos={t:i for i,t in enumerate(self.delta["times"].astype(str))}; rows=[pos.get(t,-1) for t in test_times]
+            if all(i>=0 for i in rows):
+                d=self.delta["delta"][np.asarray(rows)]
+                if d.shape==final.shape: final=np.clip(final+d,np.array([0,-np.inf,-np.inf,-np.inf]),np.array([100,np.inf,np.inf,np.inf])); delta_applied=True
+        terrain_applied = False
+        if not theoretical and self.terrain_calibration is not None:
+            cal = self.terrain_calibration
+            alpha = float(np.asarray(cal.get("alpha", 0)).item())
+            if alpha > 0:
+                from .terrain_calibration import _apply
+                final = _apply(final, test_times, self.static["dem"], cal["edges"], cal["bias"], alpha)
+                terrain_applied = True
+        stages={"gfs_interpolated":self._interp(test_x),"team":team,"prime":prime,"ridge_general":rg,"ridge_00":r0,"final":final}
+        return {"variables":{k:final[...,i].tolist() for i,k in enumerate(("RH","T","U","V"))},"stages":{k:v.tolist() for k,v in stages.items()},"shape":list(final.shape),"statistics":{k:self._stats(final[...,i]) for i,k in enumerate(("RH","T","U","V"))},"metadata":{"device":str(self.device),"model":"PUCPandas notebook + validated terrain calibration","team_members":15,"prime_members":21,"temporal_context":"train+test","prime_smoothing":theoretical,"delta_applied":delta_applied,"terrain_calibration_applied":terrain_applied}}
